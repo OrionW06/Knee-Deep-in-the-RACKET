@@ -6,44 +6,48 @@
 
 (define SCREEN-WIDTH 320)
 (define SCREEN-HEIGHT 200)
+(define HUD-HEIGHT 32)
+(define VIEW-HEIGHT (- SCREEN-HEIGHT HUD-HEIGHT))
 (define HALF-WIDTH (/ SCREEN-WIDTH 2.0))
-(define HALF-HEIGHT (/ SCREEN-HEIGHT 2.0))
+(define HALF-HEIGHT (/ VIEW-HEIGHT 2.0))
 (define FOV (* (/ 90.0 180.0) pi))
 (define HALF-FOV (/ FOV 2.0))
 (define DIST-PROJ (/ HALF-WIDTH (tan HALF-FOV)))
 
 (define (read-palette w filepath)
-  (define bytes (get-lump-bytes w "PLAYPAL" filepath))
-  (if (>= (bytes-length bytes) 768)
+  (define pal-bytes (get-lump-bytes w "PLAYPAL" filepath))
+  (if (>= (bytes-length pal-bytes) 768)
       (for/vector ([i (in-range 256)])
-        (let ([r (bytes-ref bytes (* i 3))]
-              [g (bytes-ref bytes (+ (* i 3) 1))]
-              [b (bytes-ref bytes (+ (* i 3) 2))])
+        (let ([r (bytes-ref pal-bytes (* i 3))]
+              [g (bytes-ref pal-bytes (+ (* i 3) 1))]
+              [b (bytes-ref pal-bytes (+ (* i 3) 2))])
           (bytes 255 r g b)))
       (for/vector ([i (in-range 256)])
         (bytes 255 i i i))))
 
-(struct render-engine (screen-bytes bitmap upper-clip lower-clip column-drawn) #:mutable)
+(struct render-engine (screen-bytes bitmap upper-clip lower-clip column-drawn colormaps palette) #:mutable)
 
-(define (create-render-engine)
+(define (create-render-engine w filepath)
   (define screen-bytes (make-bytes (* SCREEN-WIDTH SCREEN-HEIGHT 4) 255))
   (define bitmap (make-object bitmap% SCREEN-WIDTH SCREEN-HEIGHT #f #t))
   (define upper-clip (make-vector SCREEN-WIDTH 0))
-  (define lower-clip (make-vector SCREEN-WIDTH (- SCREEN-HEIGHT 1)))
+  (define lower-clip (make-vector SCREEN-WIDTH (- VIEW-HEIGHT 1)))
   (define column-drawn (make-vector SCREEN-WIDTH #f))
-  (render-engine screen-bytes bitmap upper-clip lower-clip column-drawn))
+  (define colormaps (read-colormaps w filepath))
+  (define palette (read-palette w filepath))
+  (render-engine screen-bytes bitmap upper-clip lower-clip column-drawn colormaps palette))
 
 (define (reset-render-engine! re)
   (for ([x (in-range SCREEN-WIDTH)])
     (vector-set! (render-engine-upper-clip re) x 0)
-    (vector-set! (render-engine-lower-clip re) x (- SCREEN-HEIGHT 1))
+    (vector-set! (render-engine-lower-clip re) x (- VIEW-HEIGHT 1))
     (vector-set! (render-engine-column-drawn re) x #f))
-  (define bytes (render-engine-screen-bytes re))
-  (for ([i (in-range 0 (* SCREEN-WIDTH SCREEN-HEIGHT 4) 4)])
-    (bytes-set! bytes i 255)
-    (bytes-set! bytes (+ i 1) 32)
-    (bytes-set! bytes (+ i 2) 32)
-    (bytes-set! bytes (+ i 3) 32)))
+  (define sbytes (render-engine-screen-bytes re))
+  (for ([i (in-range 0 (* SCREEN-WIDTH VIEW-HEIGHT 4) 4)])
+    (bytes-set! sbytes i 255)
+    (bytes-set! sbytes (+ i 1) 32)
+    (bytes-set! sbytes (+ i 2) 32)
+    (bytes-set! sbytes (+ i 3) 32)))
 
 (define (angle-to-screen-x angle)
   (let* ([tan-a (tan angle)]
@@ -166,7 +170,7 @@
                     (begin
                       (draw-column re x wall-top-y wall-bot-y r-val g-val b-val)
                       (vector-set! (render-engine-column-drawn re) x #t)
-                      (vector-set! (render-engine-upper-clip re) x (min SCREEN-HEIGHT (max upper (+ wall-bot-y 1)))))
+                      (vector-set! (render-engine-upper-clip re) x (min VIEW-HEIGHT (max upper (+ wall-bot-y 1)))))
 
                     (begin
                       (when (< back-ceil-h ceil-h)
@@ -179,7 +183,40 @@
                         (draw-column re x b-bot-y wall-bot-y r-val g-val b-val)
                         (vector-set! (render-engine-lower-clip re) x (min lower b-bot-y)))))))))))))
 
-(define (render-scene re m px py pz pangle)
+(define (render-hud re health armor ammo)
+  (define sbytes (render-engine-screen-bytes re))
+  (define start-y VIEW-HEIGHT)
+
+  (for ([y (in-range start-y SCREEN-HEIGHT)])
+    (for ([x (in-range SCREEN-WIDTH)])
+      (define idx (* (+ (* y SCREEN-WIDTH) x) 4))
+      (bytes-set! sbytes idx 255)
+      (bytes-set! sbytes (+ idx 1) 48)
+      (bytes-set! sbytes (+ idx 2) 48)
+      (bytes-set! sbytes (+ idx 3) 54)))
+
+  (for ([y (in-range (+ start-y 4) (- SCREEN-HEIGHT 4))])
+    (for ([x (in-range 10 70)])
+      (define idx (* (+ (* y SCREEN-WIDTH) x) 4))
+      (bytes-set! sbytes (+ idx 1) 20)
+      (bytes-set! sbytes (+ idx 2) 20)
+      (bytes-set! sbytes (+ idx 3) 20)))
+
+  (for ([y (in-range (+ start-y 4) (- SCREEN-HEIGHT 4))])
+    (for ([x (in-range 80 140)])
+      (define idx (* (+ (* y SCREEN-WIDTH) x) 4))
+      (bytes-set! sbytes (+ idx 1) 160)
+      (bytes-set! sbytes (+ idx 2) 20)
+      (bytes-set! sbytes (+ idx 3) 20)))
+
+  (for ([y (in-range (+ start-y 4) (- SCREEN-HEIGHT 4))])
+    (for ([x (in-range 180 240)])
+      (define idx (* (+ (* y SCREEN-WIDTH) x) 4))
+      (bytes-set! sbytes (+ idx 1) 20)
+      (bytes-set! sbytes (+ idx 2) 80)
+      (bytes-set! sbytes (+ idx 3) 180))))
+
+(define (render-scene re m px py pz pangle health armor ammo)
   (reset-render-engine! re)
   (define subsectors (map-data-subsectors m))
 
@@ -194,4 +231,5 @@
                           (render-seg re m (+ first-seg i) px py pz pangle))
                         #f))))
 
+  (render-hud re health armor ammo)
   (send (render-engine-bitmap re) set-argb-pixels 0 0 SCREEN-WIDTH SCREEN-HEIGHT (render-engine-screen-bytes re)))

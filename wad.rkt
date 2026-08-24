@@ -18,6 +18,13 @@
 
 (struct map-data (name vertexes linedefs sidedefs sectors things subsectors segs nodes) #:transparent)
 
+;; Picture / Patch Structure
+(struct patch (width height x-offset y-offset columns) #:transparent)
+
+;; Texture Structure
+(struct map-texture (name width height patch-count patches) #:transparent)
+(struct texture-patch (origin-x origin-y patch-idx) #:transparent)
+
 ;; Binary Reader Helper Functions
 (define (read-int16-le port)
   (let ([b0 (read-byte port)]
@@ -103,7 +110,42 @@
         #:mode 'binary)
       #""))
 
-;; Parse Level Lumps
+;; Parse Patch / Picture format
+(define (parse-patch bs)
+  (if (< (bytes-length bs) 8)
+      (patch 0 0 0 0 (vector))
+      (let* ([p (open-input-bytes bs)]
+             [w (read-uint16-le p)]
+             [h (read-uint16-le p)]
+             [x-off (read-int16-le p)]
+             [y-off (read-int16-le p)]
+             [col-offsets (for/vector ([i (in-range w)]) (read-int32-le p))]
+             [col-matrix (make-vector w #f)])
+        (for ([x (in-range w)])
+          (let* ([col-off (vector-ref col-offsets x)]
+                 [col-bytes (make-bytes h 255)])
+            (let loop ([off col-off])
+              (when (and (< off (bytes-length bs)) (not (= (bytes-ref bs off) 255)))
+                (let* ([top-delta (bytes-ref bs off)]
+                       [count (bytes-ref bs (+ off 1))])
+                  (for ([i (in-range count)])
+                    (let ([py (+ top-delta i)])
+                      (when (< py h)
+                        (bytes-set! col-bytes py (bytes-ref bs (+ off 3 i))))))
+                  (loop (+ off 4 count)))))
+            (vector-set! col-matrix x col-bytes)))
+        (patch w h x-off y-off col-matrix))))
+
+;; Parse COLORMAP (34 tables of 256 bytes)
+(define (read-colormaps w filepath)
+  (define bs (get-lump-bytes w "COLORMAP" filepath))
+  (if (>= (bytes-length bs) (* 34 256))
+      (for/vector ([c (in-range 34)])
+        (subbytes bs (* c 256) (* (+ c 1) 256)))
+      (for/vector ([c (in-range 34)])
+        (make-bytes 256))))
+
+;; Parse Map Data
 (define (read-map-data w map-name filepath)
   (define lumps (wad-lumps w))
   (define indices (hash-ref (wad-lump-map w) (string-upcase map-name) #f))
